@@ -1,0 +1,284 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Simple Image Editor</title>
+  <style>
+    :root{--bg:#0f1724;--card:#0b1220;--accent:#06b6d4;--muted:#94a3b8}
+    html,body{height:100%;margin:0;font-family:Inter,system-ui,Arial;background:linear-gradient(180deg,#071025 0%, #071026 100%);color:#e6eef6}
+    .app{max-width:1000px;margin:28px auto;padding:18px;border-radius:12px;background:linear-gradient(180deg, rgba(255,255,255,0.02), rgba(255,255,255,0.01));box-shadow:0 6px 30px rgba(2,6,23,0.7)}
+    h1{font-size:20px;margin:0 0 8px}
+    .top{display:flex;gap:16px;align-items:center}
+    .left{flex:1}
+    .controls{width:320px;padding:12px;background:rgba(255,255,255,0.02);border-radius:10px}
+    label{display:block;font-size:12px;color:var(--muted);margin-top:8px}
+    input[type=file]{display:block;margin-top:6px}
+    input[type=range]{width:100%}
+    button{background:var(--accent);border:none;color:#022;padding:8px 10px;border-radius:8px;font-weight:600;cursor:pointer;margin-top:8px}
+    .row{display:flex;gap:8px;align-items:center;margin-top:8px}
+    canvas{background:#0b1220;border-radius:8px;display:block;max-width:100%;}
+    .viewer{display:flex;gap:12px}
+    .hint{font-size:12px;color:var(--muted);margin-top:8px}
+    .small{font-size:13px}
+    .toolbar{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+    .muted-btn{background:transparent;border:1px solid rgba(255,255,255,0.06);color:var(--muted);padding:6px 8px;border-radius:8px;cursor:pointer}
+  </style>
+</head>
+<body>
+  <div class="app">
+    <div class="top">
+      <div class="left">
+        <h1>Image Editor — Upload · Filters · Crop · Rotate · Download</h1>
+        <div class="viewer">
+          <div style="flex:1">
+            <canvas id="mainCanvas" width="800" height="500"></canvas>
+            <div class="hint">Use Crop tool to draw a selection on the image. Then press <strong>Crop</strong>. Download saves as PNG.</div>
+          </div>
+        </div>
+      </div>
+      <div class="controls">
+        <label>Upload image</label>
+        <input id="fileInput" type="file" accept="image/*">
+
+        <label class="small">Filters</label>
+        <div class="row">
+          <input type="checkbox" id="grayscale"> <label for="grayscale" style="margin:0">Grayscale</label>
+        </div>
+        <label>Blur (<span id="blurVal">0</span> px)</label>
+        <input id="blurRange" type="range" min="0" max="20" value="0">
+
+        <label class="small">Rotate</label>
+        <div class="toolbar">
+          <button id="rotateLeft" class="muted-btn">Rotate -90°</button>
+          <button id="rotateRight" class="muted-btn">Rotate +90°</button>
+          <button id="reset" class="muted-btn">Reset</button>
+        </div>
+
+        <label class="small">Crop</label>
+        <div class="toolbar">
+          <button id="toggleCrop" class="muted-btn">Enable Crop</button>
+          <button id="doCrop" class="muted-btn">Crop</button>
+          <button id="clearSelection" class="muted-btn">Clear Selection</button>
+        </div>
+
+        <label class="small">Export</label>
+        <div class="row">
+          <button id="downloadBtn">Download PNG</button>
+          <button id="downloadCropped" class="muted-btn">Download Cropped</button>
+        </div>
+
+        <div class="hint">Tips: 1) Apply filters then Crop to include them. 2) If rotated, cropping happens on the displayed canvas (result keeps rotation).</div>
+      </div>
+    </div>
+  </div>
+
+<script>
+// Basic image editor using canvas filters and a simple crop selection overlay
+const fileInput = document.getElementById('fileInput');
+const mainCanvas = document.getElementById('mainCanvas');
+const ctx = mainCanvas.getContext('2d');
+let img = new Image();
+let imgLoaded = false;
+let state = {
+  rotation: 0, // degrees
+  blur: 0,
+  grayscale: false,
+  scale: 1,
+  cropMode: false,
+  selection: null // {x,y,w,h}
+};
+
+// Selection overlay
+let isSelecting = false;
+let selStart = null;
+
+function clearCanvas() {
+  ctx.clearRect(0,0,mainCanvas.width,mainCanvas.height);
+}
+
+function fitCanvasToContainer(w, h) {
+  // keep canvas size within given maximum while keeping aspect
+  const maxW = 800; const maxH = 500;
+  const ratio = Math.min(maxW / w, maxH / h, 1);
+  mainCanvas.width = Math.round(w * ratio);
+  mainCanvas.height = Math.round(h * ratio);
+  state.scale = ratio;
+}
+
+function draw() {
+  clearCanvas();
+  if(!imgLoaded) return;
+
+  // apply filters using ctx.filter
+  const g = state.grayscale ? 'grayscale(1)' : 'grayscale(0)';
+  const b = state.blur ? `blur(${state.blur}px)` : 'none';
+  ctx.save();
+  ctx.filter = `${g} ${b}`;
+
+  // handle rotation around canvas center
+  const cx = mainCanvas.width/2;
+  const cy = mainCanvas.height/2;
+  ctx.translate(cx, cy);
+  ctx.rotate((state.rotation * Math.PI)/180);
+
+  // compute draw width/height based on scaled image
+  const drawW = img.width * state.scale;
+  const drawH = img.height * state.scale;
+  ctx.drawImage(img, -drawW/2, -drawH/2, drawW, drawH);
+
+  ctx.restore();
+
+  // draw selection if present
+  if(state.selection) {
+    const s = state.selection;
+    ctx.save();
+    ctx.strokeStyle = 'rgba(255,255,255,0.9)';
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([6,4]);
+    ctx.strokeRect(s.x + 0.5, s.y + 0.5, s.w, s.h);
+    ctx.fillStyle = 'rgba(0,0,0,0.25)';
+    ctx.fillRect(s.x, s.y, s.w, s.h);
+    ctx.restore();
+  }
+}
+
+fileInput.addEventListener('change', (e)=>{
+  const f = e.target.files[0];
+  if(!f) return;
+  const url = URL.createObjectURL(f);
+  img = new Image();
+  img.onload = () => {
+    imgLoaded = true;
+    state.rotation = 0; state.selection = null;
+    fitCanvasToContainer(img.width, img.height);
+    draw();
+    URL.revokeObjectURL(url);
+  };
+  img.src = url;
+});
+
+// Filters
+const blurRange = document.getElementById('blurRange');
+const blurVal = document.getElementById('blurVal');
+const grayscaleCheck = document.getElementById('grayscale');
+blurRange.addEventListener('input', ()=>{
+  state.blur = parseInt(blurRange.value,10);
+  blurVal.textContent = state.blur;
+  draw();
+});
+grayscaleCheck.addEventListener('change', ()=>{
+  state.grayscale = grayscaleCheck.checked;
+  draw();
+});
+
+// Rotation
+document.getElementById('rotateLeft').addEventListener('click', ()=>{
+  state.rotation = (state.rotation - 90) % 360; draw();
+});
+document.getElementById('rotateRight').addEventListener('click', ()=>{
+  state.rotation = (state.rotation + 90) % 360; draw();
+});
+
+// Reset
+document.getElementById('reset').addEventListener('click', ()=>{
+  if(!imgLoaded) return;
+  state.rotation = 0; state.blur = 0; state.grayscale = false; state.selection = null;
+  blurRange.value = 0; blurVal.textContent = '0'; grayscaleCheck.checked = false;
+  draw();
+});
+
+// Crop selection handlers
+const toggleCrop = document.getElementById('toggleCrop');
+const doCropBtn = document.getElementById('doCrop');
+const clearSelBtn = document.getElementById('clearSelection');
+
+toggleCrop.addEventListener('click', ()=>{
+  state.cropMode = !state.cropMode;
+  toggleCrop.textContent = state.cropMode ? 'Disable Crop' : 'Enable Crop';
+});
+
+mainCanvas.addEventListener('mousedown', (ev)=>{
+  if(!state.cropMode || !imgLoaded) return;
+  isSelecting = true;
+  const r = mainCanvas.getBoundingClientRect();
+  selStart = {x: ev.clientX - r.left, y: ev.clientY - r.top};
+  state.selection = {x: selStart.x, y: selStart.y, w:0, h:0};
+});
+
+mainCanvas.addEventListener('mousemove', (ev)=>{
+  if(!isSelecting) return;
+  const r = mainCanvas.getBoundingClientRect();
+  const cur = {x: ev.clientX - r.left, y: ev.clientY - r.top};
+  const x = Math.min(selStart.x, cur.x);
+  const y = Math.min(selStart.y, cur.y);
+  const w = Math.abs(selStart.x - cur.x);
+  const h = Math.abs(selStart.y - cur.y);
+  state.selection = {x: x, y: y, w: w, h: h};
+  draw();
+});
+
+window.addEventListener('mouseup', ()=>{
+  if(isSelecting) { isSelecting = false; }
+});
+
+clearSelBtn.addEventListener('click', ()=>{ state.selection = null; draw(); });
+
+// Crop uses the current visual canvas: take dataURL and create new image then draw offset
+function cropFromCanvas(sel) {
+  if(!sel || sel.w<=0 || sel.h<=0) return null;
+  const dataUrl = mainCanvas.toDataURL('image/png');
+  return new Promise((resolve)=>{
+    const tmp = new Image();
+    tmp.onload = ()=>{
+      const c = document.createElement('canvas');
+      c.width = sel.w; c.height = sel.h;
+      const cctx = c.getContext('2d');
+      // draw the full canvas on offscreen then extract selection
+      cctx.drawImage(tmp, -sel.x, -sel.y);
+      resolve(c);
+    };
+    tmp.src = dataUrl;
+  });
+}
+
+doCropBtn.addEventListener('click', async ()=>{
+  if(!state.selection) { alert('No selection to crop.'); return; }
+  const c = await cropFromCanvas(state.selection);
+  // replace main canvas with cropped content
+  mainCanvas.width = c.width; mainCanvas.height = c.height;
+  ctx.clearRect(0,0,mainCanvas.width, mainCanvas.height);
+  ctx.drawImage(c,0,0);
+  // reset state (no source image anymore)
+  imgLoaded = true; img = new Image(); img.src = mainCanvas.toDataURL(); // keep current as new image
+  state.selection = null; state.cropMode = false; toggleCrop.textContent = 'Enable Crop';
+});
+
+// Download current canvas as PNG
+const downloadBtn = document.getElementById('downloadBtn');
+downloadBtn.addEventListener('click', ()=>{
+  const url = mainCanvas.toDataURL('image/png');
+  const a = document.createElement('a');
+  a.href = url; a.download = 'image.png';
+  a.click();
+});
+
+// Download only cropped selection as PNG (if present)
+const downloadCropped = document.getElementById('downloadCropped');
+downloadCropped.addEventListener('click', async ()=>{
+  if(!state.selection) { alert('No selection to download.'); return; }
+  const c = await cropFromCanvas(state.selection);
+  const url = c.toDataURL('image/png');
+  const a = document.createElement('a'); a.href = url; a.download = 'cropped.png'; a.click();
+});
+
+// initial demo canvas placeholder
+(function drawPlaceholder(){
+  ctx.fillStyle = '#071025'; ctx.fillRect(0,0,mainCanvas.width, mainCanvas.height);
+  ctx.fillStyle = '#213245'; ctx.fillRect(6,6,mainCanvas.width-12, mainCanvas.height-12);
+  ctx.fillStyle = '#8fb3c6'; ctx.font = '16px Arial'; ctx.fillText('No image loaded — upload to begin', 20, 30);
+})();
+
+</script>
+</body>
+</html>
